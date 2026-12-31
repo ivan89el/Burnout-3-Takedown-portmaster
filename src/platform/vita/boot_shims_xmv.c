@@ -66,7 +66,7 @@ static int xvb_frame(xv_t *v, int w, int h, uint32_t dst, uint32_t pitch)
     for (y = 0; y < h; y++) memcpy(xb_ptr(dst + (uint32_t)y * pitch), buf + (size_t)y * w * 4, (size_t)w * 4);
     return 1;
 }
-static void xvb_cerrar(xv_t *v) { if (v->aux && v->aux != (void *)1) pclose((FILE *)v->aux); v->aux = 0; }
+static void xvb_cerrar(xv_t *v) { if (v->aux && v->aux != (void *)1) pclose((FILE *)v->aux); v->aux = 0; memset((void *)xk_xmv_tex, 0, sizeof xk_xmv_tex); }
 static int xvb_rebobinar(xv_t *v)
 {
     if (getenv("B3_SINVIDEO")) return 1;
