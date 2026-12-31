@@ -2651,7 +2651,7 @@ void __attribute__((no_instrument_function)) xk_tick_si_toca(void)
                 R32(0x4D4598u + 0x5Cu) = 0;
                 R32(0x4D4598u + 0x60u) = 0x01000000u;
 
-                /* Переводим ses+23C из 0x17 ("загружено") в 0x18 ("ожидает загрузки") и прописываем путь к _FEMain.xmv */
+                /* Переводим ses+23C из 0x17 в 0x18 и прописываем путь к _FEMain.xmv */
                 R32(0x4D43C8u + 0x23Cu) = 0x18u;
                 strcpy((char *)P(0x4D43C8u + 0x12Cu), "D:\\tracks\\_FEMain.xmv");
 
