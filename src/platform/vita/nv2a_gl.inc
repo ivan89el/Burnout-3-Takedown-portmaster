@@ -121,7 +121,7 @@ static void gl_orden_log(const char *quien, uint32_t prog, int prim, uint32_t nv
 static unsigned long long gl_t_swap, gl_t_tex, gl_t_vol, gl_t_flush; static unsigned gl_tris_frame, gl_frames, gl_ult_vol;
 static unsigned gl_bfr = 0xFFFFFFFFu;      /* último fotograma cuya pantalla se borró a negro (las franjas que el juego no dibuja salían blancas/sucias: el borrado solo ocurría si el juego pedía borrar el color) */
 
-typedef struct { uint32_t off, fm, pal, hash; int puntos, w, h, lineal, video, volteada; GLuint id; unsigned usado; unsigned bytes; unsigned hfr, vgen; unsigned wrp; unsigned hreal, estable; } gl_tex_t;      /* volteada: textura de una superficie de dibujo (se lee boca abajo) */
+typedef struct { uint32_t off, fm, pal, hash; int puntos, w, h, lineal, video, volteada, mips; GLuint id; unsigned usado; unsigned bytes; unsigned hfr, vgen; unsigned wrp; unsigned hreal, estable; } gl_tex_t;      /* volteada: textura de una superficie de dibujo (se lee boca abajo) */
 #ifdef B3_R36S
 #define GL_TEX_N 1024
 static unsigned gl_tex_max_bytes_f(void) { static unsigned v_; if (!v_) v_ = getenv("B3_CACHE_VITA") ? (56u << 20) : (128u << 20); return v_; }
@@ -665,24 +665,76 @@ static gl_tex_t *gl_textura(void)
             gl_ult_fase = 2; gl_ult_a = tex_p_o; gl_ult_b = ((unsigned)tex_w << 16) | (unsigned)tex_h; glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex_w, tex_h, 0, GL_BGRA, GL_UNSIGNED_BYTE, xb_ptr(tex_p_o & NV_RAM)); gl_ult_fase = 0;
             pico_upload_us = sceKernelGetProcessTimeWide() - pico_upload_start;
         } else {
-        const unsigned long long pico_decode_start = sceKernelGetProcessTimeWide();
-        t1 = GPNOW(); decodificar_textura(tex_p_o, tex_p_f, tex_p_p); pt_deco += GPNOW() - t1;
-        pico_decode_us = sceKernelGetProcessTimeWide() - pico_decode_start;
-        glBindTexture(GL_TEXTURE_2D, e->id); { static unsigned nt2; if (RD32(0x567534) == 0x5678C8) { uint32_t tz = gl_tex_tam(tex_p_f, tex_p_p), nzb = 0, ii; const uint8_t *pp = (const uint8_t *)xb_ptr(tex_p_o & NV_RAM); if (tz > 0x40000u) tz = 0x40000u; for (ii = 0; ii < tz; ii++) nzb += pp[ii] != 0; boot_log("GLTEX2 #%u off=%X fmt=%X %dx%d bytes=%u noceros=%u", ++nt2, tex_p_o, tex_p_f, tex_w, tex_h, tz, nzb); } }
-        if (tex_p_o == 0x859700u) { static unsigned dn; if (dn++ < 60) { unsigned q, n0 = 0, n = (unsigned)(tex_w * tex_h), sr = 0, sa = 0; for (q = 0; q < n; q++) { const uint8_t *px = (const uint8_t *)tex_pix + q * 4; if (px[3] < 8) n0++; sr += px[0]; sa += px[3]; } boot_log("DIAGTEX 859700 %dx%d fmt=%X alfa0=%u de %u (media rgb.r=%u a=%u) p0=%02X%02X%02X%02X pc=%02X%02X%02X%02X", tex_w, tex_h, tex_p_f, n0, n, sr / (n ? n : 1), sa / (n ? n : 1), ((uint8_t *)tex_pix)[0], ((uint8_t *)tex_pix)[1], ((uint8_t *)tex_pix)[2], ((uint8_t *)tex_pix)[3], ((uint8_t *)tex_pix)[(n / 2) * 4], ((uint8_t *)tex_pix)[(n / 2) * 4 + 1], ((uint8_t *)tex_pix)[(n / 2) * 4 + 2], ((uint8_t *)tex_pix)[(n / 2) * 4 + 3]); } }      /*DIAG*/
-#ifdef B3_GL_MAC
-        {   /*DIAG: B3_TEXDUMP=1 vuelca cada textura decodificada que se sube (nombre: desplazamiento, formato, pitch, tamaño, etapa)*/
-            static int td_ = -1; static unsigned tn_; if (td_ < 0) td_ = ENV_ON("B3_TEXDUMP") != 0;
-            if (td_ && tn_ < 600 && tex_w >= 16 && tex_h >= 16) { char nm_[96]; FILE *f_; int q_; tn_++;
-                snprintf(nm_, sizeof nm_, "/tmp/tex/%03u_%X_%X_%X_%dx%d_e%d.ppm", tn_, tex_p_o, tex_p_f, tex_p_p, tex_w, tex_h, tex_stage); f_ = fopen(nm_, "wb");
-                if (f_) { fprintf(f_, "P6\n%d %d\n255\n", tex_w, tex_h); for (q_ = 0; q_ < tex_w * tex_h; q_++) fwrite((const uint8_t *)tex_pix + q_ * 4, 1, 3, f_); fclose(f_); } }
+            int mip_cnt = (int)((tex_p_f >> 16) & 0xFu);
+            if (mip_cnt < 1) mip_cnt = 1;
+            e->mips = 1;
+
+            if ((cf == 0x0C || cf == 0x0E || cf == 0x0F) && !tex_lineal && mip_cnt > 1) {
+                int w0 = 1 << ((tex_p_f >> 20) & 15), h0 = 1 << ((tex_p_f >> 24) & 15);
+                if (w0 > 2048 || h0 > 2048) { w0 = 256; h0 = 256; }
+                int bs = (cf == 0x0C) ? 8 : 16;
+                uint32_t cur_off = tex_p_o;
+                int mw = w0, mh = h0, lvl = 0, last_w = w0, last_h = h0;
+
+                glBindTexture(GL_TEXTURE_2D, e->id);
+                for (; lvl < mip_cnt; lvl++) {
+                    uint32_t lvl_sz = (uint32_t)(((mw + 3) / 4) * ((mh + 3) / 4) * bs);
+                    if ((cur_off & NV_RAM) + lvl_sz > 0x4000000u) break;
+
+                    int lw = 0, lh = 0;
+                    while ((1 << lw) < mw) lw++;
+                    while ((1 << lh) < mh) lh++;
+                    uint32_t lvl_fm = (tex_p_f & ~0x0FF00000u) | ((uint32_t)(lw & 15) << 20) | ((uint32_t)(lh & 15) << 24);
+
+                    const unsigned long long d_st = sceKernelGetProcessTimeWide();
+                    t1 = GPNOW(); decodificar_textura(cur_off, lvl_fm, tex_p_p); pt_deco += GPNOW() - t1;
+                    pico_decode_us += sceKernelGetProcessTimeWide() - d_st;
+
+                    const unsigned long long u_st = sceKernelGetProcessTimeWide();
+                    t2 = GPNOW(); glTexImage2D(GL_TEXTURE_2D, lvl, GL_RGBA, mw, mh, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex_pix); pt_sube += GPNOW() - u_st;
+                    pico_upload_us += sceKernelGetProcessTimeWide() - u_st;
+
+                    last_w = mw; last_h = mh;
+                    cur_off += lvl_sz;
+                    if (mw == 1 && mh == 1) { lvl++; break; }
+                    mw = (mw > 1) ? (mw >> 1) : 1;
+                    mh = (mh > 1) ? (mh >> 1) : 1;
+                }
+
+                /* Достраиваем оставшиеся уровни до 1x1 для OpenGL ES 2.0 */
+                while (lvl > 1 && (last_w > 1 || last_h > 1)) {
+                    int nw = (last_w > 1) ? (last_w >> 1) : 1;
+                    int nh = (last_h > 1) ? (last_h >> 1) : 1;
+                    for (int y = 0; y < nh; y++) {
+                        int y0 = y * 2, y1 = (y0 + 1 < last_h) ? y0 + 1 : y0;
+                        for (int x = 0; x < nw; x++) {
+                            int x0 = x * 2, x1 = (x0 + 1 < last_w) ? x0 + 1 : x0;
+                            const uint8_t *p00 = tex_pix + ((size_t)y0 * last_w + x0) * 4;
+                            const uint8_t *p10 = tex_pix + ((size_t)y0 * last_w + x1) * 4;
+                            const uint8_t *p01 = tex_pix + ((size_t)y1 * last_w + x0) * 4;
+                            const uint8_t *p11 = tex_pix + ((size_t)y1 * last_w + x1) * 4;
+                            uint8_t *dst = tex_pix + ((size_t)y * nw + x) * 4;
+                            for (int c = 0; c < 4; c++) dst[c] = (uint8_t)((p00[c] + p10[c] + p01[c] + p11[c] + 2) >> 2);
+                        }
+                    }
+                    glTexImage2D(GL_TEXTURE_2D, lvl, GL_RGBA, nw, nh, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex_pix);
+                    last_w = nw; last_h = nh;
+                    lvl++;
+                }
+
+                tex_w = w0; tex_h = h0; tex_lineal = 0;
+                e->mips = lvl;
+            } else {
+                const unsigned long long pico_decode_start = sceKernelGetProcessTimeWide();
+                t1 = GPNOW(); decodificar_textura(tex_p_o, tex_p_f, tex_p_p); pt_deco += GPNOW() - t1;
+                pico_decode_us = sceKernelGetProcessTimeWide() - pico_decode_start;
+                glBindTexture(GL_TEXTURE_2D, e->id);
+                const unsigned long long pico_upload_start = sceKernelGetProcessTimeWide();
+                t2 = GPNOW(); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex_w, tex_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex_pix); pt_sube += GPNOW() - t2;
+                pico_upload_us = sceKernelGetProcessTimeWide() - pico_upload_start;
+            }
         }
-#endif
-        const unsigned long long pico_upload_start = sceKernelGetProcessTimeWide();
-        t2 = GPNOW(); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex_w, tex_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex_pix); pt_sube += GPNOW() - t2;
-        pico_upload_us = sceKernelGetProcessTimeWide() - pico_upload_start;
-        }
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (e->mips > 1) ? GL_LINEAR_MIPMAP_NEAREST : GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         { GLint modo = tex_lineal ? GL_CLAMP_TO_EDGE : GL_REPEAT; glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, modo); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, modo); }
         gl_tex_ligada = e->id;
         e->puntos = 0;
@@ -700,7 +752,7 @@ static gl_tex_t *gl_textura(void)
         nv2a_mb_vaciar_ya(); gl_vaciar();
         glBindTexture(GL_TEXTURE_2D, e->id);
         gl_tex_ligada = e->id;
-        GLint filtro = puntos ? GL_NEAREST : GL_LINEAR;
+        GLint filtro = puntos ? GL_NEAREST : ((e->mips > 1) ? GL_LINEAR_MIPMAP_NEAREST : GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filtro);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filtro);
         e->puntos = puntos;
