@@ -2634,23 +2634,30 @@ void __attribute__((no_instrument_function)) xk_tick_si_toca(void)
             if (nh < 300 && (h != ph || a2 != pa2)) { nh++; ph = h; pa2 = a2; { uint32_t t1 = R32(0x557E1C), t2 = R32(0x557BF8);
                 boot_log("HSM t=%llu estado=%X (+0=%X +8=%X +10=%X +14=%X) 557E24=%X 557E28=%X 557E2C=%X reloj557E1C=%.3f 557BF8=%.3f", ahora / 1000u, h, h ? R32(h) : 0, h ? R32(h + 8) : 0, h ? R32(h + 0x10) : 0, h ? R32(h + 0x14) : 0, a2, R32(0x557E28), R32(0x557E2C), *(float *)&t1, *(float *)&t2); } }
         }
-        {   /* Полный сброс залипшего состояния видеоплеера (0x4D4598) и перезапуск загрузки видео при возврате из гонки в меню */
+        {   /* Сброс залипшего состояния видеоплеера (0x4D4598) и менеджера загрузки (0x4D43C8) после гонки */
             static int xmv_reinit_pend = 0;
             uint32_t hsm_v = R32(0x567534u);
             if (hsm_v == 0x567560u || hsm_v == 0x5675C0u) {
                 xmv_reinit_pend = 1;
-            } else if (xmv_reinit_pend && hsm_v != 0x567548u && R32(0x557E24u) == 5u && R32(0x4D4604u) == 0x17u && R32(0x4D4598u + 0x50u) == 0u) {
+            } else if (xmv_reinit_pend && (hsm_v == 0x5675F0u || hsm_v == 0x567A58u) && R32(0x557E24u) == 5u && R32(0x4D4604u) == 0x17u && R32(0x4D4598u + 0x50u) == 0u) {
                 extern uint32_t fn_00015290(uint32_t);
                 uint32_t sp = xb_pila_sp;
                 xmv_reinit_pend = 0;
+
+                /* Сбрасываем объект плеера 0x4D4598 */
                 R32(0x4D4598u + 0x40u) = 0;
                 R32(0x4D4598u + 0x48u) = 0;
                 R32(0x4D4598u + 0x4Cu) = 0x18u;
                 R32(0x4D4598u + 0x5Cu) = 0;
                 R32(0x4D4598u + 0x60u) = 0x01000000u;
+
+                /* Переводим ses+23C из 0x17 ("загружено") в 0x18 ("ожидает загрузки") и прописываем путь к _FEMain.xmv */
+                R32(0x4D43C8u + 0x23Cu) = 0x18u;
+                strcpy((char *)P(0x4D43C8u + 0x12Cu), "D:\\tracks\\_FEMain.xmv");
+
                 fn_00015290(0x4D43C8u);
                 xb_pila_sp = sp;
-                boot_log("XMV FIX: перезапуск видеоплеера в меню hsm=%X (+50=%X)", hsm_v, R32(0x4D4598u + 0x50u));
+                boot_log("XMV FIX: перезапуск видеоплеера в меню hsm=%X (+50=%X ses23C=%X)", hsm_v, R32(0x4D4598u + 0x50u), R32(0x4D43C8u + 0x23Cu));
             }
         }
         { xk_donde = 23;   /* CARGA BLOQUEANTE (solo con carga_bloqueante.on): si el modo lleva >1 s en "pendiente" (0x18) y nadie lo carga (el cambio de pantalla normal lo hace el controlador de transiciones o un bucle
