@@ -87,13 +87,28 @@ uint32_t fn_002CCEBC(uint32_t dec, uint32_t tex, uint32_t pxr, uint32_t pframe)
          * fotograma; cada vuelta lo reiniciaba (rebobinado del reproductor, ~30 ms) y esperaba 90 fotogramas sin textura: era el 37 % del hilo principal en carrera.
          * Se responde «terminado» sin tocar el reproductor; al volver al frontend el reinicio normal lo rebobina. */
         uint32_t hsm_ = *(uint32_t *)xb_ptr(0x567534u);
-        if (v && (hsm_ == 0x567560u || hsm_ == 0x5675C0u) && v->gen == xk_xmv_gen && strstr(v->ruta, "_FEMain")) { v->estado = 2; *(uint32_t *)xb_ptr(pxr) = 2; return 0; } }
-    if (v && (v->gen != xk_xmv_gen || (v->estado == 2 && pframe && *(uint32_t *)xb_ptr(pframe) == 0))) {      /* reinicio: el juego pone a 0 la marca de tiempo (+0x5C) al volver a crear el vídeo sin reabrir el fichero */
+        if (v && (hsm_ == 0x567560u || hsm_ == 0x5675C0u) && v->gen == xk_xmv_gen && strstr(v->ruta, "_FEMain")) {
+#ifndef __vita__
+            xvb_cerrar(v); v->estado = 0;
+#else
+            v->estado = 2;
+#endif
+            *(uint32_t *)xb_ptr(pxr) = 2; return 0;
+        }
+    }
+    if (v && (v->gen != xk_xmv_gen || (v->estado == 2 && (!pframe || *(uint32_t *)xb_ptr(pframe) == 0 || strstr(v->ruta, "_FEMain"))))) {      /* reinicio: el juego pone a 0 la marca de tiempo (+0x5C) al volver a crear el vídeo sin reabrir el fichero */
         boot_log("XMV HLE: reinicio del vídeo %s", v->ruta);
         if (v->gen == xk_xmv_gen && strstr(v->ruta, "_FEMain") && xvb_rebobinar(v)) { v->estado = 1; v->fotos = 0; v->t0 = xv_us(); }      /* mismo reproductor: se rebobina en vez de cerrar y abrir otro (el segundo reproductor tumbaba el proceso dentro de SceAvPlayer) */
         else { xvb_cerrar(v); v->estado = 0; v = 0; } }      /* se abrió otro .xmv: descodificador nuevo en la misma dirección */
     if (v && pframe && *(uint8_t *)xb_ptr(pframe - 0x5Cu + 0x60u)) {      /* el juego pide parar el vídeo (byte +0x60 del objeto de película) y bombea GetNextFrame hasta que el descodificador dice «fin» (era un vaciado rápido hasta el final del fichero): se da por terminado al instante */
-        static unsigned np_; if (v->estado != 2) { v->estado = 2; if (!strstr(v->ruta, "_FEMain")) xvb_cerrar(v); if (np_++ < 20) boot_log("XMV HLE: parada pedida por el juego: %s termina (%u fotogramas)", v->ruta, v->fotos); }
+        static unsigned np_; if (v->estado != 2) {
+#ifndef __vita__
+            xvb_cerrar(v); v->estado = 0;
+#else
+            v->estado = 2; if (!strstr(v->ruta, "_FEMain")) xvb_cerrar(v);
+#endif
+            if (np_++ < 20) boot_log("XMV HLE: parada pedida por el juego: %s termina (%u fotogramas)", v->ruta, v->fotos);
+        }
         *(uint32_t *)xb_ptr(pxr) = 2; return 0; }
     w = (int)*(uint32_t *)xb_ptr(dec + 0x40); h = (int)*(uint32_t *)xb_ptr(dec + 0x44);
     if (!v) {
@@ -179,7 +194,14 @@ uint32_t fn_002CCEBC(uint32_t dec, uint32_t tex, uint32_t pxr, uint32_t pframe)
         v->estado = 2; *(uint32_t *)xb_ptr(pxr) = 2; boot_log("XMV HLE: fin (%u fotogramas, rebobinado falló)", v->fotos);
     }
 #endif
-    else if (r == 2) { v->estado = 2; if (!strstr(v->ruta, "_FEMain")) xvb_cerrar(v); *(uint32_t *)xb_ptr(pxr) = 2; boot_log("XMV HLE: fin (%u fotogramas)", v->fotos); { extern unsigned xk_auto_marca_ms; static int nfin; if (++nfin == 2 && !xk_auto_marca_ms) xk_auto_marca_ms = (unsigned)(xv_us() / 1000u); } }
+    else if (r == 2) {
+#ifndef __vita__
+        xvb_cerrar(v); v->estado = 0;
+#else
+        v->estado = 2; if (!strstr(v->ruta, "_FEMain")) xvb_cerrar(v);
+#endif
+        *(uint32_t *)xb_ptr(pxr) = 2; boot_log("XMV HLE: fin (%u fotogramas)", v->fotos); { extern unsigned xk_auto_marca_ms; static int nfin; if (++nfin == 2 && !xk_auto_marca_ms) xk_auto_marca_ms = (unsigned)(xv_us() / 1000u); }
+    }
     else *(uint32_t *)xb_ptr(pxr) = 0;
     return 0;
 }
